@@ -8,8 +8,9 @@ import (
 	"time"
 
 	"github.com/containerd/errdefs"
-	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
+
+	"github.com/thebigblender/leeway/internal/dockerruntime"
 )
 
 const (
@@ -57,11 +58,16 @@ func run(args []string) error {
 	}
 	fmt.Printf("Docker reachable (API %s)\n", res.APIVersion)
 
+	dockerRuntime := dockerruntime.New(cli)
 	switch mode {
 	case "start-smoke":
-		return startSmoke(ctx, cli, target)
+		return startSmoke(ctx, dockerRuntime, target)
 	case "stop-smoke":
-		err := stopSmoke(ctx, cli, target)
+		err := dockerRuntime.StopAndRemove(ctx, target, dockerruntime.CleanupOptions{
+			LabelKey:     smokePurposeLabel,
+			LabelValue:   smokePurposeValue,
+			GraceSeconds: 3,
+		})
 		if errdefs.IsNotFound(err) {
 			fmt.Printf("Smoke container %s is already gone\n", target)
 			return nil
@@ -73,60 +79,30 @@ func run(args []string) error {
 		return nil
 	}
 
-	result, err := cli.ContainerInspect(ctx, target, client.ContainerInspectOptions{})
+	running, err := dockerRuntime.Inspect(ctx, target)
 	if err != nil {
-		return fmt.Errorf("inspect container %s: %w", target, err)
+		return err
 	}
-	if result.Container.State == nil {
-		return fmt.Errorf("inspect container %s: Docker returned no state", target)
-	}
-	fmt.Printf("Container running: %t\n", result.Container.State.Running)
+	fmt.Printf("Container running: %t\n", running)
 	return nil
 }
 
-func startSmoke(ctx context.Context, cli *client.Client, imageID string) error {
-	created, err := cli.ContainerCreate(ctx, client.ContainerCreateOptions{
-		Name:  smokeContainerName,
-		Image: imageID,
-		Config: &container.Config{
-			Env:    []string{"APP_VERSION=v2"},
-			Labels: map[string]string{smokePurposeLabel: smokePurposeValue},
-		},
-		HostConfig: &container.HostConfig{NetworkMode: "none"},
+func startSmoke(ctx context.Context, dockerRuntime *dockerruntime.Runtime, imageID string) error {
+	containerID, err := dockerRuntime.Create(ctx, dockerruntime.CreateOptions{
+		Name:        smokeContainerName,
+		ImageID:     imageID,
+		Version:     "v2",
+		Labels:      map[string]string{smokePurposeLabel: smokePurposeValue},
+		NetworkMode: "none",
 	})
 	if err != nil {
-		return fmt.Errorf("create %s: %w", smokeContainerName, err)
+		return err
 	}
-	fmt.Printf("Created %s (%s)\n", smokeContainerName, created.ID)
+	fmt.Printf("Created %s (%s)\n", smokeContainerName, containerID)
 
-	if _, err := cli.ContainerStart(ctx, created.ID, client.ContainerStartOptions{}); err != nil {
-		return fmt.Errorf("start %s (%s): %w", smokeContainerName, created.ID, err)
+	if err := dockerRuntime.Start(ctx, containerID); err != nil {
+		return err
 	}
 	fmt.Printf("Started %s\n", smokeContainerName)
-	return nil
-}
-
-func stopSmoke(ctx context.Context, cli *client.Client, target string) error {
-	result, err := cli.ContainerInspect(ctx, target, client.ContainerInspectOptions{})
-	if err != nil {
-		return fmt.Errorf("inspect smoke container %s: %w", target, err)
-	}
-	info := result.Container
-	if info.Config == nil || info.Config.Labels[smokePurposeLabel] != smokePurposeValue {
-		return fmt.Errorf("refusing cleanup of %s: missing %s=%s label", target, smokePurposeLabel, smokePurposeValue)
-	}
-	if info.ID == "" || info.State == nil {
-		return fmt.Errorf("inspect smoke container %s: Docker returned incomplete container information", target)
-	}
-
-	if info.State.Running {
-		graceSeconds := 3
-		if _, err := cli.ContainerStop(ctx, info.ID, client.ContainerStopOptions{Timeout: &graceSeconds}); err != nil {
-			return fmt.Errorf("stop smoke container %s: %w", info.ID, err)
-		}
-	}
-	if _, err := cli.ContainerRemove(ctx, info.ID, client.ContainerRemoveOptions{}); err != nil {
-		return fmt.Errorf("remove smoke container %s: %w", info.ID, err)
-	}
 	return nil
 }
