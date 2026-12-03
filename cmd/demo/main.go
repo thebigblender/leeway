@@ -12,6 +12,19 @@ import (
 )
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "healthcheck" {
+		probe := http.Client{Timeout: time.Second}
+		response, err := probe.Get("http://127.0.0.1:8000/ready")
+		if err != nil {
+			log.Fatal(err)
+		}
+		response.Body.Close()
+		if response.StatusCode != http.StatusOK {
+			log.Fatalf("readiness returned HTTP %d", response.StatusCode)
+		}
+		return
+	}
+
 	version := os.Getenv("APP_VERSION")
 	demo_fail := os.Getenv("DEMO_FAIL") == "1"
 
@@ -19,7 +32,7 @@ func main() {
 	if rawDelay := os.Getenv("DEMO_DELAY"); rawDelay != "" {
 		parsedDelay, err := time.ParseDuration(rawDelay)
 		if err != nil || parsedDelay < 0 {
-			log.Fatalf("invalid DEMO_DELAY %q", rawDelay)
+			log.Fatal("invalid DEMO_DELAY: expected a non-negative duration")
 		}
 		delay = parsedDelay
 	}
@@ -37,18 +50,18 @@ func main() {
 		Help: "Time spent handling /work requests.",
 	}, []string{"version"})
 	prometheus.MustRegister(workDuration)
-	
+
 	mux.Handle("/metrics", promhttp.Handler())
-	
+
 	mux.HandleFunc("/version", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintln(w, version)
 	})
 
-	mux.HandleFunc("/ready", func(w http.ResponseWriter, r *http.Request){
+	mux.HandleFunc("/ready", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})
 
-	mux.HandleFunc("/work", func(w http.ResponseWriter, r *http.Request){
+	mux.HandleFunc("/work", func(w http.ResponseWriter, r *http.Request) {
 		started := time.Now()
 		defer func() {
 			workDuration.WithLabelValues(version).Observe(time.Since(started).Seconds())
@@ -63,7 +76,7 @@ func main() {
 		workRequests.WithLabelValues(version, "200").Inc()
 	})
 
-	mux.HandleFunc("/slow", func(w http.ResponseWriter, r *http.Request){
+	mux.HandleFunc("/slow", func(w http.ResponseWriter, r *http.Request) {
 		time.Sleep(5 * time.Second)
 		fmt.Fprintln(w, "slow work complete")
 	})
@@ -72,5 +85,6 @@ func main() {
 	if addr == "" {
 		addr = "127.0.0.1:8000"
 	}
+	fmt.Fprintln(os.Stderr, "demo server starting")
 	log.Fatal(http.ListenAndServe(addr, mux))
 }

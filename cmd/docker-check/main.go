@@ -27,13 +27,16 @@ func main() {
 
 func run(args []string) error {
 	var mode, target string
+	networkMode := "none"
 	switch {
-	case len(args) == 1 && args[0] != "" && args[0] != "start-smoke" && args[0] != "stop-smoke":
+	case len(args) == 1 && args[0] != "" && args[0] != "start-smoke" && args[0] != "stop-smoke" && args[0] != "check-candidate":
 		mode, target = "inspect", args[0]
 	case len(args) == 2 && (args[0] == "start-smoke" || args[0] == "stop-smoke") && args[1] != "":
 		mode, target = args[0], args[1]
+	case len(args) == 3 && (args[0] == "start-smoke" || args[0] == "check-candidate") && args[1] != "" && args[2] != "":
+		mode, target, networkMode = args[0], args[1], args[2]
 	default:
-		return fmt.Errorf("usage: %s <container-id> | start-smoke <image-id> | stop-smoke <container-id>", os.Args[0])
+		return fmt.Errorf("usage: %s <container-id> | start-smoke <image-id> [network] | stop-smoke <container-id> | check-candidate <image@digest> <network>", os.Args[0])
 	}
 
 	//connect to Docker daemon
@@ -43,10 +46,11 @@ func run(args []string) error {
 	}
 	defer cli.Close()
 
-	//abort if docker daemon doesnt respond in over 3 sec
 	timeout := 3 * time.Second
 	if mode == "stop-smoke" {
 		timeout = 10 * time.Second
+	} else if mode == "check-candidate" {
+		timeout = 2 * time.Minute
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
@@ -61,7 +65,9 @@ func run(args []string) error {
 	dockerRuntime := dockerruntime.New(cli)
 	switch mode {
 	case "start-smoke":
-		return startSmoke(ctx, dockerRuntime, target)
+		return startSmoke(ctx, dockerRuntime, target, networkMode)
+	case "check-candidate":
+		return checkCandidate(ctx, dockerRuntime, target, networkMode)
 	case "stop-smoke":
 		err := dockerRuntime.StopAndRemove(ctx, target, dockerruntime.CleanupOptions{
 			LabelKey:     smokePurposeLabel,
@@ -87,13 +93,13 @@ func run(args []string) error {
 	return nil
 }
 
-func startSmoke(ctx context.Context, dockerRuntime *dockerruntime.Runtime, imageID string) error {
+func startSmoke(ctx context.Context, dockerRuntime *dockerruntime.Runtime, imageID, networkMode string) error {
 	containerID, err := dockerRuntime.Create(ctx, dockerruntime.CreateOptions{
 		Name:        smokeContainerName,
 		ImageID:     imageID,
 		Version:     "v2",
 		Labels:      map[string]string{smokePurposeLabel: smokePurposeValue},
-		NetworkMode: "none",
+		NetworkMode: networkMode,
 	})
 	if err != nil {
 		return err

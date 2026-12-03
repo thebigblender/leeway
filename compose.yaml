@@ -9,18 +9,21 @@ services:
       - "127.0.0.1:8080:80"
     volumes:
       - ./infra/traefik:/etc/traefik/routes:ro
+    networks: [default, app]
 
   stable:
     image: leeway-demo:latest
     pull_policy: never
     environment:
       APP_VERSION: v1
+    networks: [app]
 
   candidate:
     image: leeway-demo:latest
     pull_policy: never
     environment:
       APP_VERSION: v2
+    networks: [app]
 
   prometheus:
     image: prom/prometheus:v3.15.1
@@ -28,3 +31,8 @@ services:
       - "127.0.0.1:9090:9090"
     volumes:
       - ./infra/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    networks: [default, app]
+
+networks:
+  app:
+    internal: true
