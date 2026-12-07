@@ -51,17 +51,31 @@ func main() {
 	}, []string{"version"})
 	prometheus.MustRegister(workDuration)
 
+	inFlight := prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "demo_in_flight_requests",
+		Help: "Number of application requests currently being handled by this instance.",
+	})
+	prometheus.MustRegister(inFlight)
+
+	trackInFlight := func(handler http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			inFlight.Inc()
+			defer inFlight.Dec()
+			handler(w, r)
+		}
+	}
+
 	mux.Handle("/metrics", promhttp.Handler())
 
-	mux.HandleFunc("/version", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/version", trackInFlight(func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintln(w, version)
-	})
+	}))
 
 	mux.HandleFunc("/ready", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})
 
-	mux.HandleFunc("/work", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/work", trackInFlight(func(w http.ResponseWriter, r *http.Request) {
 		started := time.Now()
 		defer func() {
 			workDuration.WithLabelValues(version).Observe(time.Since(started).Seconds())
@@ -74,12 +88,12 @@ func main() {
 		}
 		fmt.Fprintln(w, "work complete")
 		workRequests.WithLabelValues(version, "200").Inc()
-	})
+	}))
 
-	mux.HandleFunc("/slow", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/slow", trackInFlight(func(w http.ResponseWriter, r *http.Request) {
 		time.Sleep(5 * time.Second)
 		fmt.Fprintln(w, "slow work complete")
-	})
+	}))
 
 	addr := os.Getenv("APP_ADDR")
 	if addr == "" {
