@@ -1,0 +1,48 @@
+services:
+  traefik:
+    command:
+      - "--entrypoints.web.address=:80"
+      - "--entrypoints.traefik.address=172.31.254.2:8080"
+      - "--api.insecure=true"
+      - "--api.dashboard=false"
+      - "--providers.file.directory=/etc/traefik/routes"
+      - "--providers.file.watch=true"
+    ports:
+      - "127.0.0.1:8081:8080"
+    volumes:
+      - ./.leeway/routes:/etc/traefik/routes:ro
+    networks: !override
+      app: {}
+      management:
+        ipv4_address: 172.31.254.2
+
+  candidate:
+    profiles: [hand-operated]
+
+  prometheus:
+    profiles: [hand-operated]
+
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: leeway
+      POSTGRES_DB: leeway
+      POSTGRES_PASSWORD: "${LEEWAY_DB_PASSWORD:-leeway-local}"
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - rollout-postgres:/var/lib/postgresql
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -U leeway -d leeway"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+
+networks:
+  management:
+    ipam:
+      config:
+        - subnet: 172.31.254.0/29
+
+volumes:
+  rollout-postgres:
