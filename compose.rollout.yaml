@@ -20,7 +20,9 @@ services:
     profiles: [hand-operated]
 
   prometheus:
-    profiles: [hand-operated]
+    volumes:
+      - ./infra/prometheus/rollout.yml:/etc/prometheus/prometheus.yml:ro
+      - ./.leeway/metrics:/etc/prometheus/targets:ro
 
   postgres:
     image: postgres:18

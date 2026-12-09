@@ -46,6 +46,14 @@ func (s *Store) initialize(ctx context.Context) error {
 	if _, err := s.db.ExecContext(ctx, `ALTER TABLE rollout_state ADD COLUMN IF NOT EXISTS drain jsonb`); err != nil {
 		return fmt.Errorf("initialize drain state: %w", err)
 	}
+	if _, err := s.db.ExecContext(ctx, `
+		CREATE TABLE IF NOT EXISTS rollout_decisions (
+			id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+			revision bigint NOT NULL,
+			decision jsonb NOT NULL
+		)`); err != nil {
+		return fmt.Errorf("initialize decision history: %w", err)
+	}
 	initial := rollout.Plan{Revision: 1, Phase: rollout.Idle, Stable: rollout.Backend{Name: "stable", Version: "v1"}, Weights: rollout.Weights{Stable: 100}}
 	desired, err := json.Marshal(initial)
 	if err != nil {
@@ -59,10 +67,12 @@ func (s *Store) initialize(ctx context.Context) error {
 
 func (s *Store) Load(ctx context.Context) (rollout.State, error) {
 	var state rollout.State
-	var desired, confirmed, drain []byte
+	var desired, confirmed, drain, decision []byte
 	err := s.db.QueryRowContext(ctx, `
-		SELECT desired, confirmed, confirmed_at, drain FROM rollout_state WHERE singleton
-	`).Scan(&desired, &confirmed, &state.ConfirmedAt, &drain)
+		SELECT desired, confirmed, confirmed_at, drain,
+			(SELECT decision FROM rollout_decisions ORDER BY id DESC LIMIT 1)
+		FROM rollout_state WHERE singleton
+	`).Scan(&desired, &confirmed, &state.ConfirmedAt, &drain, &decision)
 	if err != nil {
 		return state, err
 	}
@@ -75,7 +85,12 @@ func (s *Store) Load(ctx context.Context) (rollout.State, error) {
 		}
 	}
 	if drain != nil {
-		err = json.Unmarshal(drain, &state.Drain)
+		if err := json.Unmarshal(drain, &state.Drain); err != nil {
+			return state, err
+		}
+	}
+	if decision != nil {
+		err = json.Unmarshal(decision, &state.Decision)
 	}
 	return state, err
 }

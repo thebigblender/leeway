@@ -47,12 +47,15 @@ func main() {
 		Name: "demo_work_requests_total",
 		Help: "Number of /work responses by version and HTTP status.",
 	}, []string{"version", "status"})
+	workRequests.WithLabelValues(version, "200")
+	workRequests.WithLabelValues(version, "500")
 	prometheus.MustRegister(workRequests)
 
 	workDuration := prometheus.NewHistogramVec(prometheus.HistogramOpts{
 		Name: "demo_work_duration_seconds",
 		Help: "Time spent handling /work requests.",
 	}, []string{"version"})
+	workDuration.WithLabelValues(version)
 	prometheus.MustRegister(workDuration)
 
 	inFlight := prometheus.NewGauge(prometheus.GaugeOpts{

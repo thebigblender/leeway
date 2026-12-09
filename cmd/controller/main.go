@@ -19,6 +19,7 @@ import (
 
 	"github.com/thebigblender/leeway/internal/dockerruntime"
 	"github.com/thebigblender/leeway/internal/postgresstore"
+	"github.com/thebigblender/leeway/internal/prommeasurement"
 	"github.com/thebigblender/leeway/internal/rollout"
 	"github.com/thebigblender/leeway/internal/traefikroute"
 )
@@ -28,18 +29,30 @@ const listenAddress = "127.0.0.1:8090"
 func main() {
 	pauseRevision := flag.Int64("pause-before-confirming", 0, "demo only: leave this revision pending after Traefik applies it")
 	drainTimeout := flag.Duration("drain-timeout", 15*time.Second, "maximum wait for in-flight requests after confirming a terminal route")
+	evaluate := flag.Bool("evaluate", false, "enable automatic decisions for newly started rollouts")
+	policy := rollout.DefaultEvaluation()
+	flag.DurationVar(&policy.Window, "evaluation-window", policy.Window, "duration of each evaluation window")
+	flag.DurationVar(&policy.Deadline, "evaluation-deadline", policy.Deadline, "time before pausing a confirmed canary split")
 	flag.Parse()
 	if *drainTimeout < time.Millisecond {
 		log.Fatal("drain timeout must be at least 1ms")
 	}
+	var evaluation *rollout.EvaluationConfig
+	if *evaluate {
+		if policy.Window < 4*prommeasurement.ScrapeInterval || policy.Deadline <= policy.Window ||
+			policy.Window > 5*time.Minute {
+			log.Fatal("evaluation window must be 8s–5m and shorter than the deadline")
+		}
+		evaluation = &policy
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, *pauseRevision, *drainTimeout); err != nil {
+	if err := run(ctx, *pauseRevision, *drainTimeout, evaluation); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func run(ctx context.Context, pauseRevision int64, drainTimeout time.Duration) error {
+func run(ctx context.Context, pauseRevision int64, drainTimeout time.Duration, evaluation *rollout.EvaluationConfig) error {
 	dsn := os.Getenv("LEEWAY_DATABASE_URL")
 	image := os.Getenv("LEEWAY_CANDIDATE_IMAGE")
 	network := os.Getenv("LEEWAY_APP_NETWORK")
@@ -49,6 +62,10 @@ func run(ctx context.Context, pauseRevision int64, drainTimeout time.Duration) e
 
 	const routes = ".leeway/routes"
 	if err := os.MkdirAll(routes, 0755); err != nil {
+		return err
+	}
+	const targets = ".leeway/metrics"
+	if err := os.MkdirAll(targets, 0755); err != nil {
 		return err
 	}
 	lock, err := os.OpenFile(filepath.Join(routes, ".controller.lock"), os.O_CREATE|os.O_RDWR, 0600)
@@ -79,6 +96,8 @@ func run(ctx context.Context, pauseRevision int64, drainTimeout time.Duration) e
 
 	router := &traefikroute.Router{Directory: routes, API: "http://127.0.0.1:8081", Web: "http://127.0.0.1:8080"}
 	controller := rollout.NewController(store, router, runtime, image, runtime, drainTimeout)
+	measurement := &prommeasurement.Adapter{Directory: targets, API: "http://127.0.0.1:9090"}
+	controller.ConfigureEvaluation(measurement, store, evaluation)
 	listener, err := net.Listen("tcp4", listenAddress)
 	if err != nil {
 		return err

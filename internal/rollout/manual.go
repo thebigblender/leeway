@@ -28,13 +28,14 @@ type Backend struct {
 }
 
 type Plan struct {
-	Revision  int64   `json:"revision"`
-	Phase     Phase   `json:"phase"`
-	Stable    Backend `json:"stable"`
-	Candidate Backend `json:"candidate"`
-	RolloutID string  `json:"rollout_id,omitempty"`
-	Image     string  `json:"image,omitempty"`
-	Weights   Weights `json:"weights"`
+	Revision   int64             `json:"revision"`
+	Phase      Phase             `json:"phase"`
+	Stable     Backend           `json:"stable"`
+	Candidate  Backend           `json:"candidate"`
+	RolloutID  string            `json:"rollout_id,omitempty"`
+	Image      string            `json:"image,omitempty"`
+	Weights    Weights           `json:"weights"`
+	Evaluation *EvaluationConfig `json:"evaluation,omitempty"`
 }
 
 type Route struct {
@@ -71,6 +72,7 @@ type State struct {
 	Confirmed   *Plan      `json:"confirmed"`
 	ConfirmedAt *time.Time `json:"confirmed_at"`
 	Drain       *Drain     `json:"drain,omitempty"`
+	Decision    *Decision  `json:"decision,omitempty"`
 }
 
 type Store interface {
@@ -94,6 +96,9 @@ type Controller struct {
 	image        string
 	drainRuntime DrainRuntime
 	drainTimeout time.Duration
+	measurement  Measurement
+	decisions    DecisionStore
+	evaluation   *EvaluationConfig
 
 	// Serialize intent commits with route publication and confirmation.
 	// Docker operations run outside this lock so an abort can supersede them.
@@ -121,7 +126,7 @@ func (c *Controller) Command(ctx context.Context, action string, revision int64,
 		return Plan{}, fmt.Errorf("%w: current desired revision is %d", ErrConflict, next.Revision)
 	}
 	pending := state.Confirmed == nil || state.Confirmed.Revision != revision
-	active := next.Phase == Canary10 || next.Phase == Canary50
+	active := isCanary(next.Phase)
 	next.Revision++
 
 	switch action {
@@ -142,14 +147,12 @@ func (c *Controller) Command(ctx context.Context, action string, revision int64,
 		next.RolloutID = "leeway-" + strings.ToLower(rand.Text())
 		next.Candidate = Backend{Name: next.RolloutID, Version: version}
 		next.Image = c.image
+		next.Evaluation = c.evaluation
 	case "advance":
 		if pending || !active {
 			return Plan{}, fmt.Errorf("%w: advance requires a confirmed 10%% or 50%% canary", ErrConflict)
 		}
-		next.Phase = Canary50
-		if state.Desired.Phase == Canary50 {
-			next.Phase = Promoted
-		}
+		next = advancePlan(state.Desired)
 	case "abort":
 		// A promotion request can still be superseded until confirmed.
 		if !active && !(pending && next.Phase == Promoted) {
@@ -171,6 +174,12 @@ func (c *Controller) Reconcile(ctx context.Context, beforeConfirm func(Plan) boo
 		return err
 	}
 	plan := state.Desired
+	if c.measurement != nil {
+		publishErr := c.measurement.PublishTargets(plan)
+		if changed, err := c.assess(ctx, state, publishErr); changed || err != nil {
+			return err
+		}
+	}
 	route := plan.Route()
 	pending := state.Confirmed == nil || state.Confirmed.Revision != plan.Revision
 	matches, err := c.router.Matches(ctx, route)
