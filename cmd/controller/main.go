@@ -27,15 +27,19 @@ const listenAddress = "127.0.0.1:8090"
 
 func main() {
 	pauseRevision := flag.Int64("pause-before-confirming", 0, "demo only: leave this revision pending after Traefik applies it")
+	drainTimeout := flag.Duration("drain-timeout", 15*time.Second, "maximum wait for in-flight requests after confirming a terminal route")
 	flag.Parse()
+	if *drainTimeout < time.Millisecond {
+		log.Fatal("drain timeout must be at least 1ms")
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, *pauseRevision); err != nil {
+	if err := run(ctx, *pauseRevision, *drainTimeout); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func run(ctx context.Context, pauseRevision int64) error {
+func run(ctx context.Context, pauseRevision int64, drainTimeout time.Duration) error {
 	dsn := os.Getenv("LEEWAY_DATABASE_URL")
 	image := os.Getenv("LEEWAY_CANDIDATE_IMAGE")
 	network := os.Getenv("LEEWAY_APP_NETWORK")
@@ -74,7 +78,7 @@ func run(ctx context.Context, pauseRevision int64) error {
 	defer store.Close()
 
 	router := &traefikroute.Router{Directory: routes, API: "http://127.0.0.1:8081", Web: "http://127.0.0.1:8080"}
-	controller := rollout.NewController(store, router, runtime, image)
+	controller := rollout.NewController(store, router, runtime, image, runtime, drainTimeout)
 	listener, err := net.Listen("tcp4", listenAddress)
 	if err != nil {
 		return err

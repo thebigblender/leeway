@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/thebigblender/leeway/internal/rollout"
@@ -42,6 +43,9 @@ func (s *Store) initialize(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("initialize rollout state: %w", err)
 	}
+	if _, err := s.db.ExecContext(ctx, `ALTER TABLE rollout_state ADD COLUMN IF NOT EXISTS drain jsonb`); err != nil {
+		return fmt.Errorf("initialize drain state: %w", err)
+	}
 	initial := rollout.Plan{Revision: 1, Phase: rollout.Idle, Stable: rollout.Backend{Name: "stable", Version: "v1"}, Weights: rollout.Weights{Stable: 100}}
 	desired, err := json.Marshal(initial)
 	if err != nil {
@@ -55,10 +59,10 @@ func (s *Store) initialize(ctx context.Context) error {
 
 func (s *Store) Load(ctx context.Context) (rollout.State, error) {
 	var state rollout.State
-	var desired, confirmed []byte
+	var desired, confirmed, drain []byte
 	err := s.db.QueryRowContext(ctx, `
-		SELECT desired, confirmed, confirmed_at FROM rollout_state WHERE singleton
-	`).Scan(&desired, &confirmed, &state.ConfirmedAt)
+		SELECT desired, confirmed, confirmed_at, drain FROM rollout_state WHERE singleton
+	`).Scan(&desired, &confirmed, &state.ConfirmedAt, &drain)
 	if err != nil {
 		return state, err
 	}
@@ -66,7 +70,12 @@ func (s *Store) Load(ctx context.Context) (rollout.State, error) {
 		return state, err
 	}
 	if confirmed != nil {
-		err = json.Unmarshal(confirmed, &state.Confirmed)
+		if err := json.Unmarshal(confirmed, &state.Confirmed); err != nil {
+			return state, err
+		}
+	}
+	if drain != nil {
+		err = json.Unmarshal(drain, &state.Drain)
 	}
 	return state, err
 }
@@ -82,10 +91,33 @@ func (s *Store) SaveDesired(ctx context.Context, previous int64, plan rollout.Pl
 	return checkUpdate(result, err)
 }
 
-func (s *Store) Confirm(ctx context.Context, plan rollout.Plan) error {
+func (s *Store) Confirm(ctx context.Context, plan rollout.Plan, drainTimeout time.Duration) error {
+	var retired []byte
+	if backend, ok := plan.RetiredBackend(); ok {
+		var err error
+		retired, err = json.Marshal(backend)
+		if err != nil {
+			return err
+		}
+	}
 	result, err := s.db.ExecContext(ctx, `
-		UPDATE rollout_state SET confirmed = desired, confirmed_at = clock_timestamp()
-		WHERE singleton AND revision = $1`, plan.Revision)
+		UPDATE rollout_state SET confirmed = desired, confirmed_at = statement_timestamp(),
+			drain = CASE WHEN $2::jsonb IS NULL THEN drain ELSE jsonb_build_object(
+				'revision', revision, 'backend', $2::jsonb,
+				'deadline', statement_timestamp() + $3::bigint * interval '1 microsecond'
+			) END
+		WHERE singleton AND revision = $1 AND (confirmed->>'revision')::bigint IS DISTINCT FROM revision
+	`, plan.Revision, retired, drainTimeout.Microseconds())
+	return checkUpdate(result, err)
+}
+
+func (s *Store) CompleteDrain(ctx context.Context, revision int64, outcome rollout.DrainOutcome) error {
+	result, err := s.db.ExecContext(ctx, `
+		UPDATE rollout_state SET drain = drain || jsonb_build_object(
+			'completed_at', statement_timestamp(), 'outcome', $2::text
+		) WHERE singleton AND revision = $1
+			AND (drain->>'revision')::bigint = $1 AND drain->>'completed_at' IS NULL
+	`, revision, outcome)
 	return checkUpdate(result, err)
 }
 

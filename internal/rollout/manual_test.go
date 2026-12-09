@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/containerd/errdefs"
 )
@@ -20,11 +21,24 @@ func (s *memoryStore) SaveDesired(_ context.Context, revision int64, plan Plan) 
 	return nil
 }
 
-func (s *memoryStore) Confirm(_ context.Context, plan Plan) error {
+func (s *memoryStore) Confirm(_ context.Context, plan Plan, drainTimeout time.Duration) error {
 	if s.state.Desired.Revision != plan.Revision {
 		return ErrConflict
 	}
 	s.state.Confirmed = &plan
+	if backend, ok := plan.RetiredBackend(); ok {
+		s.state.Drain = &Drain{Revision: plan.Revision, Backend: backend, Deadline: time.Now().Add(drainTimeout)}
+	}
+	return nil
+}
+
+func (s *memoryStore) CompleteDrain(_ context.Context, revision int64, outcome DrainOutcome) error {
+	if s.state.Drain == nil || s.state.Drain.Revision != revision {
+		return ErrConflict
+	}
+	now := time.Now()
+	s.state.Drain.CompletedAt = &now
+	s.state.Drain.Outcome = outcome
 	return nil
 }
 
@@ -74,7 +88,7 @@ func TestRestartConfirmsAlreadyServingRevision(t *testing.T) {
 	store := &memoryStore{state: State{Desired: baseline, Confirmed: &baseline}}
 	router := &testRouter{active: baseline.Route()}
 	runtime := &testRuntime{}
-	controller := NewController(store, router, runtime, "approved-image")
+	controller := NewController(store, router, runtime, "approved-image", nil, time.Minute)
 	plan, err := controller.Command(ctx, "start", 1, "v2")
 	if err != nil {
 		t.Fatal(err)
@@ -96,7 +110,7 @@ func TestRestartConfirmsAlreadyServingRevision(t *testing.T) {
 	if router.active != plan.Route() || store.state.Confirmed.Revision != 1 {
 		t.Fatalf("expected live but pending route: route %+v, state %+v", router.active, store.state)
 	}
-	controller = NewController(store, router, nil, "approved-image")
+	controller = NewController(store, router, nil, "approved-image", nil, time.Minute)
 	reconcile()
 	if store.state.Confirmed.Revision != 2 || router.applies != 1 {
 		t.Fatalf("restart should confirm revision 2 without a second apply: route %+v, state %+v", router.active, store.state)
@@ -117,7 +131,7 @@ func TestAbortSupersedesInProgressAdvance(t *testing.T) {
 		candidate: Candidate{ID: "container", Name: "new", RolloutID: "new", Running: true, Ready: true},
 		inspect:   func() { close(inspecting); <-resume },
 	}
-	controller := NewController(store, router, runtime, "approved-image")
+	controller := NewController(store, router, runtime, "approved-image", nil, time.Minute)
 	advance, err := controller.Command(ctx, "advance", 2, "")
 	if err != nil {
 		t.Fatal(err)

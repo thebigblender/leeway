@@ -1,10 +1,14 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -100,5 +104,31 @@ func main() {
 		addr = "127.0.0.1:8000"
 	}
 	fmt.Fprintln(os.Stderr, "demo server starting")
-	log.Fatal(http.ListenAndServe(addr, mux))
+	if err := serve(&http.Server{Addr: addr, Handler: mux}); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func serve(server *http.Server) error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	done := make(chan error, 1)
+	go func() { done <- server.ListenAndServe() }()
+
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		stop()
+	}
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	if err := server.Shutdown(shutdownCtx); err != nil {
+		return fmt.Errorf("graceful shutdown: %w", err)
+	}
+	if err := <-done; !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
 }

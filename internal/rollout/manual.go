@@ -70,12 +70,14 @@ type State struct {
 	Desired     Plan       `json:"desired"`
 	Confirmed   *Plan      `json:"confirmed"`
 	ConfirmedAt *time.Time `json:"confirmed_at"`
+	Drain       *Drain     `json:"drain,omitempty"`
 }
 
 type Store interface {
 	Load(context.Context) (State, error)
 	SaveDesired(context.Context, int64, Plan) error
-	Confirm(context.Context, Plan) error
+	Confirm(context.Context, Plan, time.Duration) error
+	CompleteDrain(context.Context, int64, DrainOutcome) error
 }
 
 type Router interface {
@@ -86,18 +88,20 @@ type Router interface {
 var ErrConflict = errors.New("rollout conflict")
 
 type Controller struct {
-	store   Store
-	router  Router
-	runtime Runtime
-	image   string
+	store        Store
+	router       Router
+	runtime      Runtime
+	image        string
+	drainRuntime DrainRuntime
+	drainTimeout time.Duration
 
 	// Serialize intent commits with route publication and confirmation.
 	// Docker operations run outside this lock so an abort can supersede them.
 	mu sync.Mutex
 }
 
-func NewController(store Store, router Router, runtime Runtime, image string) *Controller {
-	return &Controller{store: store, router: router, runtime: runtime, image: image}
+func NewController(store Store, router Router, runtime Runtime, image string, drainRuntime DrainRuntime, drainTimeout time.Duration) *Controller {
+	return &Controller{store: store, router: router, runtime: runtime, image: image, drainRuntime: drainRuntime, drainTimeout: drainTimeout}
 }
 
 func (c *Controller) Status(ctx context.Context) (State, error) {
@@ -124,6 +128,9 @@ func (c *Controller) Command(ctx context.Context, action string, revision int64,
 	case "start":
 		if pending || active {
 			return Plan{}, fmt.Errorf("%w: start requires a confirmed idle, promoted, or aborted rollout", ErrConflict)
+		}
+		if state.Drain.pending() {
+			return Plan{}, fmt.Errorf("%w: wait for revision %d to finish draining", ErrConflict, state.Drain.Revision)
 		}
 		if next.Phase == Promoted {
 			next.Stable = next.Candidate
@@ -178,6 +185,10 @@ func (c *Controller) Reconcile(ctx context.Context, beforeConfirm func(Plan) boo
 		}
 	}
 
+	if matches && !pending {
+		return c.reconcileDrain(ctx, state)
+	}
+
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	current, err := c.store.Load(ctx)
@@ -187,13 +198,10 @@ func (c *Controller) Reconcile(ctx context.Context, beforeConfirm func(Plan) boo
 	if !matches {
 		return c.router.Apply(route)
 	}
-	if !pending {
-		return nil
-	}
 	if beforeConfirm != nil && !beforeConfirm(plan) {
 		return nil
 	}
-	return c.store.Confirm(ctx, plan)
+	return c.store.Confirm(ctx, plan, c.drainTimeout)
 }
 
 func (c *Controller) ensureCandidate(ctx context.Context, plan Plan) (bool, error) {
