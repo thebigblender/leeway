@@ -1,3 +1,7 @@
 .env
 *.md
 /.leeway/
+/infra/terraform/.terraform/
+/infra/terraform/*.tfstate*
+/infra/terraform/*.tfvars
+/infra/terraform/*.tfplan

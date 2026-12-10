@@ -1,0 +1,15 @@
+local.file_match "rollout_events" {
+  path_targets = [{__path__ = "/var/log/leeway/rollouts.jsonl", job = "leeway-controller"}]
+  sync_period = "2s"
+}
+
+loki.source.file "rollout_events" {
+  targets = local.file_match.rollout_events.targets
+  forward_to = [loki.write.local.receiver]
+}
+
+loki.write "local" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}

@@ -120,7 +120,7 @@ func (c *Controller) assess(ctx context.Context, state State, publishErr error) 
 	config := *plan.Evaluation
 	deadline := state.ConfirmedAt.Add(config.Deadline)
 	decision := Decision{
-		Revision: plan.Revision, ConfirmedRevision: state.Confirmed.Revision, RolloutID: plan.RolloutID, At: now,
+		Revision: plan.Revision, ConfirmedRevision: state.Confirmed.Revision, RolloutID: plan.RolloutID,
 		Deadline: deadline, Config: config,
 	}
 
@@ -199,6 +199,7 @@ func (c *Controller) recordDecision(ctx context.Context, decision Decision, plan
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	decision.At = time.Now().UTC()
 	err := c.decisions.SaveDecision(ctx, decision, next)
 	if errors.Is(err, ErrConflict) {
 		return true, nil

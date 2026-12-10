@@ -48,5 +48,12 @@ func (s *Store) SaveDecision(ctx context.Context, decision rollout.Decision, nex
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if s.report != nil {
+		s.report(Event{At: decision.At, RolloutID: decision.RolloutID, Revision: decision.Revision,
+			Kind: "decision", Actor: "controller", Action: string(decision.Action), Reason: decision.Reason})
+	}
+	return nil
 }

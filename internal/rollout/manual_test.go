@@ -13,7 +13,7 @@ type memoryStore struct{ state State }
 
 func (s *memoryStore) Load(context.Context) (State, error) { return s.state, nil }
 
-func (s *memoryStore) SaveDesired(_ context.Context, revision int64, plan Plan) error {
+func (s *memoryStore) SaveDesired(_ context.Context, revision int64, plan Plan, _ string) error {
 	if s.state.Desired.Revision != revision {
 		return ErrConflict
 	}

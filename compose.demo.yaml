@@ -1,0 +1,51 @@
+services:
+  prometheus:
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=3d
+      - --storage.tsdb.retention.size=1GB
+    volumes:
+      - demo-prometheus:/prometheus
+
+  grafana:
+    image: grafana/grafana:13.4.0@sha256:0dcf4655bb133fe9f477dadc16c89b28d3da234b4598221ea693c391ac0d68b2
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+    env_file:
+      - ${LEEWAY_GRAFANA_ENV_FILE:-.leeway/grafana.env}
+    volumes:
+      - ./infra/observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./infra/observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - demo-grafana:/var/lib/grafana
+    networks: [default, observability]
+
+  loki:
+    image: grafana/loki:3.7.0@sha256:c316b7c7589a5eeca843b6926c7446149d18300b79ac8538dc4ae063bc478da2
+    command: [-config.file=/etc/loki/leeway.yml]
+    volumes:
+      - ./infra/observability/loki.yml:/etc/loki/leeway.yml:ro
+      - demo-loki:/loki
+    networks: [observability]
+
+  alloy:
+    image: grafana/alloy:v1.22.0@sha256:9acc2529bc1edb7f5b2bd801dd8334ebc80c158e3a9e5526ecd7c9a273d43189
+    command: [run, --storage.path=/var/lib/alloy, /etc/alloy/leeway.alloy]
+    volumes:
+      - ./infra/observability/leeway.alloy:/etc/alloy/leeway.alloy:ro
+      - ./.leeway/logs:/var/log/leeway:ro
+      - demo-alloy:/var/lib/alloy
+    networks: [observability]
+
+networks:
+  observability:
+    internal: true
+
+volumes:
+  demo-prometheus:
+  demo-grafana:
+  demo-loki:
+  demo-alloy:

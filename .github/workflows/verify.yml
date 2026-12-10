@@ -1,0 +1,35 @@
+name: Verify
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - run: go test -race ./...
+      - run: go vet ./...
+      - run: docker build -t leeway-demo:ci .
+      - name: Validate Compose
+        run: |
+          mkdir -p .leeway/logs .leeway/routes .leeway/metrics
+          printf 'GF_SECURITY_ADMIN_PASSWORD=ci-validation-only\n' > .leeway/grafana.env
+          docker compose -f compose.yaml -f compose.rollout.yaml -f compose.demo.yaml config --quiet
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: 1.15.6
+          terraform_wrapper: false
+      - run: terraform -chdir=infra/terraform fmt -check
+      - run: terraform -chdir=infra/terraform init -backend=false
+      - run: terraform -chdir=infra/terraform validate

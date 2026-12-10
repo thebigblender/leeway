@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -33,6 +34,7 @@ func main() {
 	policy := rollout.DefaultEvaluation()
 	flag.DurationVar(&policy.Window, "evaluation-window", policy.Window, "duration of each evaluation window")
 	flag.DurationVar(&policy.Deadline, "evaluation-deadline", policy.Deadline, "time before pausing a confirmed canary split")
+	allowLab := flag.Bool("allow-unauthenticated-lab", false, "allow unauthenticated loopback requests for the hand-run lab")
 	flag.Parse()
 	if *drainTimeout < time.Millisecond {
 		log.Fatal("drain timeout must be at least 1ms")
@@ -47,12 +49,16 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, *pauseRevision, *drainTimeout, evaluation); err != nil {
+	if err := run(ctx, *pauseRevision, *drainTimeout, evaluation, *allowLab); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func run(ctx context.Context, pauseRevision int64, drainTimeout time.Duration, evaluation *rollout.EvaluationConfig) error {
+func run(ctx context.Context, pauseRevision int64, drainTimeout time.Duration, evaluation *rollout.EvaluationConfig, allowLab bool) error {
+	auth, err := maintainerAuth(os.Getenv("LEEWAY_MAINTAINER_TOKEN_FILE"), allowLab)
+	if err != nil {
+		return err
+	}
 	dsn := os.Getenv("LEEWAY_DATABASE_URL")
 	image := os.Getenv("LEEWAY_CANDIDATE_IMAGE")
 	network := os.Getenv("LEEWAY_APP_NETWORK")
@@ -94,6 +100,21 @@ func run(ctx context.Context, pauseRevision int64, drainTimeout time.Duration, e
 	}
 	defer store.Close()
 
+	const logDirectory = ".leeway/logs"
+	if err := os.MkdirAll(logDirectory, 0755); err != nil {
+		return err
+	}
+	eventFile, err := os.OpenFile(filepath.Join(logDirectory, "rollouts.jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0644)
+	if err != nil {
+		return err
+	}
+	defer eventFile.Close()
+	eventLog := slog.New(slog.NewJSONHandler(eventFile, nil))
+	store.SetEventReporter(func(event postgresstore.Event) {
+		eventLog.Info("rollout event", "rollout_id", event.RolloutID, "revision", event.Revision,
+			"kind", event.Kind, "actor", event.Actor, "action", event.Action, "reason", event.Reason)
+	})
+
 	router := &traefikroute.Router{Directory: routes, API: "http://127.0.0.1:8081", Web: "http://127.0.0.1:8080"}
 	controller := rollout.NewController(store, router, runtime, image, runtime, drainTimeout)
 	measurement := &prommeasurement.Adapter{Directory: targets, API: "http://127.0.0.1:9090"}
@@ -103,7 +124,7 @@ func run(ctx context.Context, pauseRevision int64, drainTimeout time.Duration, e
 		return err
 	}
 	server := &http.Server{
-		Handler:           handler(controller),
+		Handler:           auth(handler(controller, store)),
 		ReadHeaderTimeout: 3 * time.Second,
 		ReadTimeout:       5 * time.Second,
 		WriteTimeout:      8 * time.Second,

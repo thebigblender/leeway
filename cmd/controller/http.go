@@ -11,12 +11,13 @@ import (
 	"regexp"
 	"time"
 
+	"github.com/thebigblender/leeway/internal/postgresstore"
 	"github.com/thebigblender/leeway/internal/rollout"
 )
 
 var versionPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
-func handler(controller *rollout.Controller) http.Handler {
+func handler(controller *rollout.Controller, history *postgresstore.Store) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /rollout", func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
@@ -27,6 +28,21 @@ func handler(controller *rollout.Controller) http.Handler {
 			return
 		}
 		writeJSON(w, http.StatusOK, state)
+	})
+	mux.HandleFunc("GET /rollout/history", func(w http.ResponseWriter, r *http.Request) {
+		id := r.URL.Query().Get("rollout_id")
+		if id != "" && !versionPattern.MatchString(id) {
+			http.Error(w, "invalid rollout ID", http.StatusBadRequest)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		defer cancel()
+		events, err := history.History(ctx, id)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, events)
 	})
 	for _, action := range []string{"start", "advance", "abort"} {
 		mux.HandleFunc("POST /rollout/"+action, func(w http.ResponseWriter, r *http.Request) {

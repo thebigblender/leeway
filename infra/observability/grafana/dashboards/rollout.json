@@ -1,0 +1,167 @@
+{
+  "uid": "leeway-rollout",
+  "title": "Leeway rollout",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "5s",
+  "time": {
+    "from": "now-15m",
+    "to": "now"
+  },
+  "templating": {
+    "list": [
+      {
+        "name": "rollout_id",
+        "type": "textbox",
+        "label": "Rollout ID",
+        "query": ".*",
+        "current": {
+          "text": ".*",
+          "value": ".*"
+        }
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "Work throughput by version",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "leeway-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (version) (rate(demo_work_requests_total{job=\"leeway-rollout\"}[30s]) and on (instance, rollout_revision) (up{job=\"leeway-rollout\"} == 1))",
+          "legendFormat": "{{version}}"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "HTTP 5xx per second by version",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "leeway-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (version) (rate(demo_work_requests_total{job=\"leeway-rollout\",status=~\"5..\"}[30s]) and on (instance, rollout_revision) (up{job=\"leeway-rollout\"} == 1))",
+          "legendFormat": "{{version}}"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "P95 latency by version",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "leeway-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (version, le) (rate(demo_work_duration_seconds_bucket{job=\"leeway-rollout\"}[30s]) and on (instance, rollout_revision) (up{job=\"leeway-rollout\"} == 1)))",
+          "legendFormat": "{{version}}"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "P99 latency by version",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "leeway-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.99, sum by (version, le) (rate(demo_work_duration_seconds_bucket{job=\"leeway-rollout\"}[30s]) and on (instance, rollout_revision) (up{job=\"leeway-rollout\"} == 1)))",
+          "legendFormat": "{{version}}"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Rollout events",
+      "type": "logs",
+      "datasource": {
+        "type": "loki",
+        "uid": "leeway-loki"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 24,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "{job=\"leeway-controller\"} | json | rollout_id=~\"${rollout_id:raw}\"",
+          "legendFormat": "{{version}}"
+        }
+      ]
+    }
+  ]
+}

@@ -77,7 +77,7 @@ type State struct {
 
 type Store interface {
 	Load(context.Context) (State, error)
-	SaveDesired(context.Context, int64, Plan) error
+	SaveDesired(context.Context, int64, Plan, string) error
 	Confirm(context.Context, Plan, time.Duration) error
 	CompleteDrain(context.Context, int64, DrainOutcome) error
 }
@@ -163,7 +163,7 @@ func (c *Controller) Command(ctx context.Context, action string, revision int64,
 		return Plan{}, fmt.Errorf("unknown rollout action %q", action)
 	}
 	next.Weights = weightsFor(next.Phase)
-	return next, c.store.SaveDesired(ctx, revision, next)
+	return next, c.store.SaveDesired(ctx, revision, next, action)
 }
 
 // Reconcile is called by one worker. beforeConfirm is an optional demo hook
