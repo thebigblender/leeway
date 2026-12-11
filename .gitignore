@@ -1,5 +1,7 @@
 .env
 *.md
+!/README.md
+/scripts/
 /.leeway/
 /infra/terraform/.terraform/
 /infra/terraform/*.tfstate*
