@@ -1,6 +1,7 @@
 .env
 *.md
 !/README.md
+!/docs/getting-started.md
 /scripts/
 /.leeway/
 /infra/terraform/.terraform/
